@@ -11,6 +11,7 @@ import RSCore
 import os
 import WebKit
 import RSWeb
+import Articles
 
 @MainActor final class WebViewConfiguration {
 
@@ -32,9 +33,9 @@ import RSWeb
 		configuration.websiteDataStore = .nonPersistent()
 
 		configuration.preferences = preferences
-		configuration.defaultWebpagePreferences = webpagePreferences
 		configuration.mediaTypesRequiringUserActionForPlayback = .all
 		configuration.setURLSchemeHandler(urlSchemeHandler, forURLScheme: ArticleRenderer.imageIconScheme)
+		configuration.setURLSchemeHandler(ArticleImageSchemeHandler(), forURLScheme: ArticleRenderer.articleImageScheme)
 		configuration.userContentController = userContentController
 
 		// Present article content as NetNewsWire on top of WebKit's default browser UA, rather than a non-browser string.
@@ -46,6 +47,18 @@ import RSWeb
 #endif
 
 		return configuration
+	}
+
+	/// Whether the article view should run content JavaScript for this article.
+	/// Called from the navigation delegate on every navigation, so a change to the user setting takes effect on the next load.
+	static func allowsContentJavaScript(for article: Article?) -> Bool {
+		guard AppDefaults.isArticleContentJavascriptEnabled else {
+			return false
+		}
+		guard let article else {
+			return true
+		}
+		return !ArticleRenderingSpecialCases.shouldDisableJavaScript(for: article)
 	}
 
 	/// Add content blocking rules to a web view. Call before loading article content.
@@ -115,16 +128,14 @@ private extension WebViewConfiguration {
 		let preferences = WKPreferences()
 		preferences.javaScriptCanOpenWindowsAutomatically = false
 		preferences.minimumFontSize = 12
+#if os(iOS)
+		// With element fullscreen enabled, YouTube embeds go fullscreen on iPad as a black screen with audio only.
+		// Without it, they use video fullscreen like on iPhone.
+		preferences.isElementFullscreenEnabled = UIDevice.current.userInterfaceIdiom != .pad
+#else
 		preferences.isElementFullscreenEnabled = true
+#endif
 
-		return preferences
-	}
-
-	static var webpagePreferences: WKWebpagePreferences {
-		assert(Thread.isMainThread)
-
-		let preferences = WKWebpagePreferences()
-		preferences.allowsContentJavaScript = AppDefaults.shared.isArticleContentJavascriptEnabled
 		return preferences
 	}
 

@@ -15,8 +15,6 @@ public extension FMDatabase {
 		let database = FMDatabase(path: path)!
 
 		database.open()
-		// All databases are single-connection and serialized — WAL gains us nothing
-		// and produces extra -wal/-shm files that bloat on disk.
 		database.executeStatements("PRAGMA journal_mode = DELETE;")
 		database.executeStatements("PRAGMA synchronous = 1;")
 		database.setShouldCacheStatements(true)
@@ -24,13 +22,20 @@ public extension FMDatabase {
 		return database
 	}
 
-	func executeUpdateInTransaction(_ sql: String, withArgumentsIn parameters: [Any]? = nil) {
+	/// Returns false if the update failed and the transaction was rolled back.
+	@discardableResult
+	func executeUpdateInTransaction(_ sql: String, withArgumentsIn parameters: [Any]? = nil) -> Bool {
 		beginTransaction()
 		guard executeUpdate(sql, withArgumentsIn: parameters) else {
+			// Capture the error before rollback() overwrites the last-error state.
+			let code = lastErrorCode()
+			let message = lastErrorMessage() ?? "unknown"
+			let path = databasePath() ?? "unknown"
 			rollback()
-			return
+			Self.logger.error("Update failed on \(path, privacy: .public) — SQLite \(code, privacy: .public): \(message, privacy: .public)")
+			return false
 		}
-		commit()
+		return commit()
 	}
 
 	private static let logger = Logger(subsystem: logSubsystem, category: "FMDatabase")
@@ -41,6 +46,15 @@ public extension FMDatabase {
 		executeStatements("vacuum;")
 		let duration = Date().timeIntervalSince(start)
 		Self.logger.debug("VACUUM \(path, privacy: .public) took \(duration, format: .fixed(precision: 4), privacy: .public) seconds")
+	}
+
+	/// Copy the WAL into the database and truncate the -wal file.
+	func checkpoint() {
+		let path = databasePath() ?? "unknown"
+		let start = Date()
+		executeStatements("PRAGMA wal_checkpoint(TRUNCATE);")
+		let duration = Date().timeIntervalSince(start)
+		Self.logger.debug("Checkpoint \(path, privacy: .public) took \(duration, format: .fixed(precision: 4), privacy: .public) seconds")
 	}
 
 	/// Vacuum if at least `daysBetweenVacuums` have passed since last time.
@@ -68,13 +82,20 @@ public extension FMDatabase {
 		}
 	}
 
-	func insertRows(_ dictionaries: [DatabaseDictionary], insertType: RSDatabaseInsertType, tableName: String) {
+	/// Returns false if any row failed to insert. Every row is attempted either way.
+	@discardableResult
+	func insertRows(_ dictionaries: [DatabaseDictionary], insertType: RSDatabaseInsertType, tableName: String) -> Bool {
+		var didInsertAllRows = true
 		for dictionary in dictionaries {
-			insertRow(dictionary, insertType: insertType, tableName: tableName)
+			if !insertRow(dictionary, insertType: insertType, tableName: tableName) {
+				didInsertAllRows = false
+			}
 		}
+		return didInsertAllRows
 	}
 
-	func insertRow(_ dictionary: DatabaseDictionary, insertType: RSDatabaseInsertType, tableName: String) {
+	@discardableResult
+	func insertRow(_ dictionary: DatabaseDictionary, insertType: RSDatabaseInsertType, tableName: String) -> Bool {
 		rs_insertRow(with: dictionary, insertType: insertType, tableName: tableName)
 	}
 

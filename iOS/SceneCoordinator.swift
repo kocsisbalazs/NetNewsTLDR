@@ -65,7 +65,7 @@ struct SidebarItemNode: Hashable, Sendable {
 	private var rootSplitViewController: RootSplitViewController!
 
 	private var mainFeedCollectionViewController: MainFeedCollectionViewController!
-	private var mainTimelineViewController: MainTimelineModernViewController?
+	private var mainTimelineViewController: MainTimelineViewController?
 	private var articleViewController: ArticleViewController?
 
 	private let fetchAndMergeArticlesQueue = CoalescingQueue(name: "Fetch and Merge Articles", interval: 0.5)
@@ -98,7 +98,7 @@ struct SidebarItemNode: Hashable, Sendable {
 	/// `Bool` to track whether a refresh is scheduled.
 	private var isNavigationBarSubtitleRefreshScheduled: Bool = false
 
-	private(set) var sortDirection = AppDefaults.shared.timelineSortDirection {
+	private(set) var sortDirection = AppDefaults.timelineSortDirection {
 		didSet {
 			if sortDirection != oldValue {
 				sortParametersDidChange()
@@ -106,7 +106,7 @@ struct SidebarItemNode: Hashable, Sendable {
 		}
 	}
 
-	private(set) var groupByFeed = AppDefaults.shared.timelineGroupByFeed {
+	private(set) var groupByFeed = AppDefaults.timelineGroupByFeed {
 		didSet {
 			if groupByFeed != oldValue {
 				sortParametersDidChange()
@@ -127,6 +127,11 @@ struct SidebarItemNode: Hashable, Sendable {
 
 	var isRootSplitCollapsed: Bool {
 		return rootSplitViewController.isCollapsed
+	}
+
+	// In collapsed mode, the article view is in the window only while it’s on top of the navigation stack.
+	var isArticleViewControllerShowing: Bool {
+		articleViewController?.viewIfLoaded?.window != nil
 	}
 
 	var isReadFeedsFiltered: Bool {
@@ -165,8 +170,6 @@ struct SidebarItemNode: Hashable, Sendable {
 			updateNavigationBarSubtitles(nil)
 		}
 	}
-
-	var timelineMiddleIndexPath: IndexPath?
 
 	private(set) var showFeedNames = ShowFeedName.none
 	private(set) var showIcons = false
@@ -261,16 +264,15 @@ struct SidebarItemNode: Hashable, Sendable {
 	var currentArticle: Article? {
 		didSet {
 			if let article = currentArticle {
-				AppDefaults.shared.selectedArticle = ArticleSpecifier(article: article)
+				AppDefaults.selectedArticle = ArticleSpecifier(article: article)
 			} else {
-				AppDefaults.shared.selectedArticle = nil
+				AppDefaults.selectedArticle = nil
 			}
 		}
 	}
 
 	private(set) var articles = ArticleArray() {
 		didSet {
-			timelineMiddleIndexPath = nil
 			articleDictionaryNeedsUpdate = true
 		}
 	}
@@ -311,6 +313,10 @@ struct SidebarItemNode: Hashable, Sendable {
 		}
 	}
 
+	private var isTimelineUnreadCountSubtitleShown: Bool {
+		timelineFeed != nil && timelineUnreadCount > 0 && AppDefaults.unreadCountDisplay == .count
+	}
+
 	private static let minimumTimelineWidth: CGFloat = 280
 	private static let maximumTimelineWidth: CGFloat = 440
 
@@ -344,13 +350,13 @@ struct SidebarItemNode: Hashable, Sendable {
 		self.rootSplitViewController.minimumSupplementaryColumnWidth = SceneCoordinator.minimumTimelineWidth
 		self.rootSplitViewController.maximumSupplementaryColumnWidth = SceneCoordinator.maximumTimelineWidth
 		let restoredTimelineWidth: CGFloat
-		if let savedTimelineWidth = AppDefaults.shared.timelineWidth {
+		if let savedTimelineWidth = AppDefaults.timelineWidth {
 			restoredTimelineWidth = CGFloat(savedTimelineWidth)
 		} else {
 			restoredTimelineWidth = 320
 		}
 		self.rootSplitViewController.preferredSupplementaryColumnWidth = Self.clampTimelineWidth(restoredTimelineWidth)
-		if let savedSidebarWidth = AppDefaults.shared.sidebarWidth {
+		if let savedSidebarWidth = AppDefaults.sidebarWidth {
 			self.rootSplitViewController.preferredPrimaryColumnWidth = Self.clampSidebarWidth(CGFloat(savedSidebarWidth))
 		}
 		self.rootSplitViewController.preferredSplitBehavior = .tile
@@ -364,7 +370,7 @@ struct SidebarItemNode: Hashable, Sendable {
 		self.mainFeedCollectionViewController?.navigationController?.delegate = self
 		updateNavigationBarSubtitles(nil)
 
-		self.mainTimelineViewController = rootSplitViewController.viewController(for: .supplementary) as? MainTimelineModernViewController
+		self.mainTimelineViewController = rootSplitViewController.viewController(for: .supplementary) as? MainTimelineViewController
 		self.mainTimelineViewController?.coordinator = self
 		self.mainTimelineViewController?.navigationController?.delegate = self
 
@@ -390,6 +396,9 @@ struct SidebarItemNode: Hashable, Sendable {
 		NotificationCenter.default.addObserver(self, selector: #selector(importDownloadedTheme(_:)), name: .didEndDownloadingTheme, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(themeDownloadDidFail(_:)), name: .didFailToImportThemeWithError, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(updateNavigationBarSubtitles(_:)), name: .progressInfoDidChange, object: CombinedRefreshProgress.shared)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleUnreadCountDisplaySettingDidChange(_:)), name: .unreadCountDisplaySettingDidChange, object: nil)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleTimelineFeedIconsDisplayDidChange(_:)), name: .timelineFeedIconsDisplayDidChange, object: nil)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleSidebarSmartFeedsVisibilityDidChange(_:)), name: .sidebarSmartFeedsVisibilityDidChange, object: nil)
 
 		NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
 			Task { @MainActor in
@@ -408,7 +417,7 @@ struct SidebarItemNode: Hashable, Sendable {
 
 		isRestoringState = true
 
-		if AppDefaults.shared.isFirstRun {
+		if AppDefaults.isFirstRun {
 			// Expand top-level items on first run.
 			for sectionNode in treeController.rootNode.childNodes {
 				markExpanded(sectionNode)
@@ -425,7 +434,7 @@ struct SidebarItemNode: Hashable, Sendable {
 
 		rebuildBackingStores(initialLoad: true)
 
-		// You can't assign the Feeds Read Filter until we've built the backing stores at least once or there is nothing
+		// You can’t assign the Feeds Read Filter until we’ve built the backing stores at least once or there is nothing
 		// for state restoration to work with while we are waiting for the unread counts to initialize.
 		treeControllerDelegate.isReadFiltered = stateInfo.hideReadFeeds
 
@@ -479,7 +488,7 @@ struct SidebarItemNode: Hashable, Sendable {
 			return
 		}
 
-		// Add Feed just presents a sheet — unlike the activities below, it doesn't navigate,
+		// Add Feed just presents a sheet — unlike the activities below, it doesn’t navigate,
 		// so it must not clear the current selection.
 		// <https://github.com/Ranchero-Software/NetNewsWire/issues/4352>
 		if activityType == .addFeedIntent {
@@ -515,6 +524,9 @@ struct SidebarItemNode: Hashable, Sendable {
 	}
 
 	func selectFirstUnreadInAllUnread() {
+		guard SmartFeedsController.shared.isShown(SmartFeedsController.shared.unreadFeed) else {
+			return
+		}
 		markExpanded(SmartFeedsController.shared)
 		self.ensureFeedIsAvailableToSelect(SmartFeedsController.shared.unreadFeed) {
 			self.selectFeed(SmartFeedsController.shared.unreadFeed) {
@@ -650,8 +662,8 @@ struct SidebarItemNode: Hashable, Sendable {
 	}
 
 	func userDefaultsDidChange() {
-		sortDirection = AppDefaults.shared.timelineSortDirection
-		groupByFeed = AppDefaults.shared.timelineGroupByFeed
+		sortDirection = AppDefaults.timelineSortDirection
+		groupByFeed = AppDefaults.timelineGroupByFeed
 	}
 
 	@objc func accountDidDownloadArticles(_ note: Notification) {
@@ -666,7 +678,7 @@ struct SidebarItemNode: Hashable, Sendable {
 	}
 
 	@objc func willEnterForeground(_ note: Notification) {
-		// Don't interfere with any fetch requests that we may have initiated before the app was returned to the foreground.
+		// Don’t interfere with any fetch requests that we may have initiated before the app was returned to the foreground.
 		// For example if you select Next Unread from the Home Screen Quick actions, you can start a request before we are
 		// in the foreground.
 		if !fetchRequestQueue.isAnyCurrentRequest {
@@ -697,6 +709,26 @@ struct SidebarItemNode: Hashable, Sendable {
 		}
 	}
 
+	@objc func handleUnreadCountDisplaySettingDidChange(_ notification: Notification) {
+		updateNavigationBarSubtitles(nil)
+	}
+
+	/// Clears the selection when the selected smart feed is hidden, the same as on Mac.
+	@objc func handleSidebarSmartFeedsVisibilityDidChange(_ notification: Notification) {
+		rebuildBackingStores(completion: {
+			guard let timelineFeed = self.timelineFeed, let sidebarItemID = timelineFeed.sidebarItemID, SmartFeedsController.shared.find(by: sidebarItemID) != nil, !SmartFeedsController.shared.isShown(timelineFeed) else {
+				return
+			}
+			self.selectSidebarItem(indexPath: nil)
+		})
+	}
+
+	@objc func handleTimelineFeedIconsDisplayDidChange(_ notification: Notification) {
+		updateShowNamesAndIcons()
+		// Showing the icon changes the text width, and so the height of every row.
+		mainTimelineViewController?.reloadAllCells()
+	}
+
 	/// Updates navigation bar subtitles in response to feed selection, unread count changes,
 	/// `progressInfoDidChange` notifications, and a timed refresh every
 	/// 60s.
@@ -708,10 +740,10 @@ struct SidebarItemNode: Hashable, Sendable {
 	/// - When refreshed: Feeds will display "Updated <#relative_time#>" on both iPhone and iPad.
 	///
 	/// `MainTimelineViewController`
-	/// - Where the unread count for the timeline is > 0, this is displayed on both iPhone and iPad.
+	/// - Where the unread count for the timeline is > 0 and the Unread Counts setting is Show, this is displayed on both iPhone and iPad.
 	/// - If the timeline count is 0, the iPhone follows the same logic as `MainFeedViewController`
 	/// - Specific to iPad, if the unread count is 0, the iPad will not display a subtitle. The refresh text
-	/// will generally be visible in the sidebar and there's no need to display it twice.
+	/// will generally be visible in the sidebar and there’s no need to display it twice.
 	///
 	/// - Parameter note: Optional `Notification`
 	@objc func updateNavigationBarSubtitles(_ note: Notification?) {
@@ -732,7 +764,7 @@ struct SidebarItemNode: Hashable, Sendable {
 					}
 
 					// If unread count > 0, add unread string to timeline
-					if timelineFeed != nil, timelineUnreadCount > 0 {
+					if isTimelineUnreadCountSubtitleShown {
 						let localizedUnreadCount = NSLocalizedString("%i Unread", comment: "14 Unread")
 						let unreadCount = NSString.localizedStringWithFormat(localizedUnreadCount as NSString, timelineUnreadCount) as String
 						self.mainTimelineViewController?.updateNavigationBarSubtitle(unreadCount)
@@ -751,7 +783,7 @@ struct SidebarItemNode: Hashable, Sendable {
 					}
 
 					// If unread count > 0, add unread string to timeline
-					if timelineFeed != nil, timelineUnreadCount > 0 {
+					if isTimelineUnreadCountSubtitleShown {
 						let localizedUnreadCount = NSLocalizedString("%i Unread", comment: "14 Unread")
 						let refreshTextWithUnreadCount = NSString.localizedStringWithFormat(localizedUnreadCount as NSString, timelineUnreadCount) as String
 						self.mainTimelineViewController?.updateNavigationBarSubtitle(refreshTextWithUnreadCount)
@@ -769,7 +801,7 @@ struct SidebarItemNode: Hashable, Sendable {
 					self.mainFeedCollectionViewController?.navigationItem.subtitle = ""
 				}
 				// If unread count > 0, add unread string to timeline
-				if timelineFeed != nil, timelineUnreadCount > 0 {
+				if isTimelineUnreadCountSubtitleShown {
 					let localizedUnreadCount = NSLocalizedString("%i Unread", comment: "14 Unread")
 					let refreshTextWithUnreadCount = NSString.localizedStringWithFormat(localizedUnreadCount as NSString, timelineUnreadCount) as String
 					self.mainTimelineViewController?.updateNavigationBarSubtitle(refreshTextWithUnreadCount)
@@ -824,7 +856,7 @@ struct SidebarItemNode: Hashable, Sendable {
 		guard width > 0 else {
 			return
 		}
-		AppDefaults.shared.timelineWidth = Int(SceneCoordinator.clampTimelineWidth(width))
+		AppDefaults.timelineWidth = Int(SceneCoordinator.clampTimelineWidth(width))
 	}
 
 	func sidebarDidLayout() {
@@ -843,7 +875,7 @@ struct SidebarItemNode: Hashable, Sendable {
 		guard width > 0 else {
 			return
 		}
-		AppDefaults.shared.sidebarWidth = Int(SceneCoordinator.clampSidebarWidth(width))
+		AppDefaults.sidebarWidth = Int(SceneCoordinator.clampSidebarWidth(width))
 	}
 
 	func suspend() {
@@ -853,7 +885,7 @@ struct SidebarItemNode: Hashable, Sendable {
 	}
 
 	func saveExpandedContainers() {
-		AppDefaults.shared.expandedContainers = expandedContainers
+		AppDefaults.expandedContainers = expandedContainers
 	}
 
 	func cleanUp(conditional: Bool) {
@@ -861,9 +893,52 @@ struct SidebarItemNode: Hashable, Sendable {
 		if isReadFeedsFiltered {
 			rebuildBackingStores()
 		}
-		if isReadArticlesFiltered && (AppDefaults.shared.refreshClearsReadArticles || !conditional) {
-			refreshTimeline(resetScroll: false)
+		if AppDefaults.refreshClearsReadArticles || !conditional {
+			removeArticlesHiddenByReadFilter()
 		}
+	}
+
+	func removeArticlesHiddenByReadFilter() {
+		removeReadArticles { _ in true }
+	}
+
+	// Marking one feed read shouldn’t make another feed’s already-read rows disappear.
+	func removeArticlesHiddenByReadFilter(among articleIDs: Set<String>) {
+		removeReadArticles { articleIDs.contains($0.articleID) }
+	}
+
+	// Cleanup dropped these articles, so fetching is the only way to get the rows back.
+	func restoreArticlesToTimeline() {
+		guard isReadArticlesFiltered else {
+			return
+		}
+
+		queueFetchAndMergeArticles()
+	}
+
+	private func removeReadArticles(where isEligible: @escaping (Article) -> Bool) {
+		let sidebarItemID = timelineFeed?.sidebarItemID
+
+		// A snapshot applied during a UIKit transition gets dropped, so wait it out.
+		Task { @MainActor in
+			// If the timeline moved on while we waited, it’s not the one the user acted on.
+			guard sidebarItemID == self.timelineFeed?.sidebarItemID, self.isReadArticlesFiltered else {
+				return
+			}
+
+			// Keep the open article — don’t pull the row out from under what the user is reading.
+			let remainingArticles = self.articles.filter { article in
+				!article.status.read || !isEligible(article) || self.isCurrentArticle(article)
+			}
+			self.replaceArticles(with: remainingArticles, animated: true)
+		}
+	}
+
+	private func isCurrentArticle(_ article: Article) -> Bool {
+		guard let currentArticle else {
+			return false
+		}
+		return article.articleID == currentArticle.articleID && article.accountID == currentArticle.accountID
 	}
 
 	func toggleReadFeedsFilter() {
@@ -871,7 +946,7 @@ struct SidebarItemNode: Hashable, Sendable {
 
 		let newValue = !isReadFeedsFiltered
 		treeControllerDelegate.isReadFiltered = newValue
-		AppDefaults.shared.hideReadFeeds = newValue
+		AppDefaults.hideReadFeeds = newValue
 		rebuildBackingStores()
 		mainFeedCollectionViewController?.updateUI()
 	}
@@ -914,7 +989,7 @@ struct SidebarItemNode: Hashable, Sendable {
 	}
 
 	func articleFor(_ articleID: String) -> Article? {
-		// Check if it's the currently displayed article
+		// Check if it’s the currently displayed article
 		if let currentArticle, currentArticle.articleID == articleID {
 			return currentArticle
 		}
@@ -934,9 +1009,6 @@ struct SidebarItemNode: Hashable, Sendable {
 	}
 
 	func refreshTimeline(resetScroll: Bool) {
-		if let article = self.currentArticle, let account = article.account {
-			exceptionArticleFetcher = SingleArticleFetcher(account: account, articleID: article.articleID)
-		}
 		fetchAndReplaceArticlesAsync(animated: true, emptyFirst: false) {
 			self.mainTimelineViewController?.reinitializeArticles(resetScroll: resetScroll)
 		}
@@ -1076,7 +1148,7 @@ struct SidebarItemNode: Hashable, Sendable {
 				if self.isReadFeedsFiltered {
 					self.rebuildBackingStores()
 				}
-				AppDefaults.shared.selectedSidebarItem = sidebarItem.sidebarItemID
+				AppDefaults.selectedSidebarItem = sidebarItem.sidebarItemID
 				completion?()
 			}
 
@@ -1088,7 +1160,7 @@ struct SidebarItemNode: Hashable, Sendable {
 				}
 				self.activityManager.invalidateSelecting()
 				self.rootSplitViewController.showColumn(.primary)
-				AppDefaults.shared.selectedSidebarItem = nil
+				AppDefaults.selectedSidebarItem = nil
 				completion?()
 			}
 
@@ -1109,23 +1181,25 @@ struct SidebarItemNode: Hashable, Sendable {
 	}
 
 	func selectTodayFeed(completion: (() -> Void)? = nil) {
-		markExpanded(SmartFeedsController.shared)
-		self.ensureFeedIsAvailableToSelect(SmartFeedsController.shared.todayFeed) {
-			self.selectFeed(SmartFeedsController.shared.todayFeed, animations: [.navigation, .scroll], completion: completion)
-		}
+		selectSmartFeed(SmartFeedsController.shared.todayFeed, completion: completion)
 	}
 
 	func selectAllUnreadFeed(completion: (() -> Void)? = nil) {
-		markExpanded(SmartFeedsController.shared)
-		self.ensureFeedIsAvailableToSelect(SmartFeedsController.shared.unreadFeed) {
-			self.selectFeed(SmartFeedsController.shared.unreadFeed, animations: [.navigation, .scroll], completion: completion)
-		}
+		selectSmartFeed(SmartFeedsController.shared.unreadFeed, completion: completion)
 	}
 
 	func selectStarredFeed(completion: (() -> Void)? = nil) {
+		selectSmartFeed(SmartFeedsController.shared.starredFeed, completion: completion)
+	}
+
+	/// Does nothing when the smart feed is hidden, since it isn’t in the sidebar to select.
+	private func selectSmartFeed(_ smartFeed: SidebarItem, completion: (() -> Void)?) {
+		guard SmartFeedsController.shared.isShown(smartFeed) else {
+			return
+		}
 		markExpanded(SmartFeedsController.shared)
-		self.ensureFeedIsAvailableToSelect(SmartFeedsController.shared.starredFeed) {
-			self.selectFeed(SmartFeedsController.shared.starredFeed, animations: [.navigation, .scroll], completion: completion)
+		ensureFeedIsAvailableToSelect(smartFeed) {
+			self.selectFeed(smartFeed, animations: [.navigation, .scroll], completion: completion)
 		}
 	}
 
@@ -1145,10 +1219,7 @@ struct SidebarItemNode: Hashable, Sendable {
 			return
 		}
 
-		if !isNavigationDisabled,
-		   rootSplitViewController.isCollapsed,
-		   let timelineViewController = mainTimelineViewController,
-		   timelineViewController.navigationController?.topViewController === timelineViewController {
+		if !isNavigationDisabled, rootSplitViewController.isCollapsed, !isArticleViewControllerShowing {
 			// A push will follow — set to false in ArticleViewController.viewDidAppear.
 			// <https://github.com/Ranchero-Software/NetNewsWire/issues/5417>
 			isArticleViewControllerPending = true
@@ -1250,19 +1321,22 @@ struct SidebarItemNode: Hashable, Sendable {
 
 	func selectPrevUnread() {
 
-		// This should never happen, but I don't want to risk throwing us
-		// into an infinite loop searching for an unread that isn't there.
+		// This should never happen, but I don’t want to risk throwing us
+		// into an infinite loop searching for an unread that isn’t there.
 		if AccountManager.shared.unreadCount < 1 {
 			return
 		}
 
+		if selectPrevUnreadArticleInTimeline() {
+			return
+		}
+
+		// Disable navigation only while hopping to another feed, so the intermediate
+		// timeline isn’t pushed. Selecting within the current timeline must be able to
+		// push the article view controller.
 		isNavigationDisabled = true
 		defer {
 			isNavigationDisabled = false
-		}
-
-		if selectPrevUnreadArticleInTimeline() {
-			return
 		}
 
 		selectPrevUnreadFeedFetcher()
@@ -1274,19 +1348,22 @@ struct SidebarItemNode: Hashable, Sendable {
 		// Flush coalesced unread-count updates so folder counts are current.
 		CoalescingQueue.standard.performCallsImmediately()
 
-		// This should never happen, but I don't want to risk throwing us
-		// into an infinite loop searching for an unread that isn't there.
+		// This should never happen, but I don’t want to risk throwing us
+		// into an infinite loop searching for an unread that isn’t there.
 		if AccountManager.shared.unreadCount < 1 {
 			return
 		}
 
+		if selectNextUnreadArticleInTimeline() {
+			return
+		}
+
+		// Disable navigation only while hopping to another feed, so the intermediate
+		// timeline isn’t pushed. Selecting within the current timeline must be able to
+		// push the article view controller.
 		isNavigationDisabled = true
 		defer {
 			isNavigationDisabled = false
-		}
-
-		if selectNextUnreadArticleInTimeline() {
-			return
 		}
 
 		if self.isSearching {
@@ -1327,8 +1404,30 @@ struct SidebarItemNode: Hashable, Sendable {
 		markArticlesWithUndo(articles, statusKey: .read, flag: true, completion: completion)
 	}
 
+	// The marked articles are in the timeline. Remove them. Undo brings them back.
+	func markAllAsReadInTimeline(_ articlesToMark: [Article], completion: (() -> Void)? = nil) {
+		let articleIDs = Set(articlesToMark.articleIDs())
+
+		markArticlesWithUndo(articlesToMark, statusKey: .read, flag: true, completion: completion) { [weak self] markedAsRead in
+			if markedAsRead {
+				self?.removeArticlesHiddenByReadFilter(among: articleIDs)
+			} else {
+				self?.restoreArticlesToTimeline()
+			}
+		}
+	}
+
+	// From the sidebar: clean up only when the marked item is the one the timeline is showing.
+	func markAllAsRead(_ articlesToMark: [Article], in sidebarItem: SidebarItem, completion: (() -> Void)? = nil) {
+		if sidebarItem.sidebarItemID == timelineFeed?.sidebarItemID {
+			markAllAsReadInTimeline(articlesToMark, completion: completion)
+		} else {
+			markAllAsRead(articlesToMark, completion: completion)
+		}
+	}
+
 	func markAsReadAndShowSidebar(_ articlesToMark: [Article], completion: (() -> Void)? = nil) {
-		markAllAsRead(articlesToMark) {
+		markAllAsReadInTimeline(articlesToMark) {
 			self.rootSplitViewController.preferredDisplayMode = .twoBesideSecondary
 			self.rootSplitViewController.showColumn(.primary, bypassDisplayModeRestriction: true)
 			completion?()
@@ -1350,7 +1449,7 @@ struct SidebarItemNode: Hashable, Sendable {
 
 	func markAboveAsRead(_ article: Article) {
 		let articlesAboveArray = articles.articlesAbove(article: article)
-		markAllAsRead(articlesAboveArray)
+		markAllAsReadInTimeline(articlesAboveArray)
 	}
 
 	func canMarkBelowAsRead(for article: Article) -> Bool {
@@ -1368,7 +1467,7 @@ struct SidebarItemNode: Hashable, Sendable {
 
 	func markBelowAsRead(_ article: Article) {
 		let articleBelowArray = articles.articlesBelow(article: article)
-		markAllAsRead(articleBelowArray)
+		markAllAsReadInTimeline(articleBelowArray)
 	}
 
 	func markAsReadForCurrentArticle() {
@@ -1506,7 +1605,7 @@ struct SidebarItemNode: Hashable, Sendable {
 			UIStoryboard.inspector.instantiateViewController(identifier: "AccountInspectorNavigationViewController") as! UINavigationController
 		let accountInspectorController = accountInspectorNavController.topViewController as! AccountInspectorViewController
 		accountInspectorNavController.modalPresentationStyle = .formSheet
-		accountInspectorNavController.preferredContentSize = AccountInspectorViewController.preferredContentSizeForFormSheetDisplay
+		accountInspectorNavController.preferredContentSize = UIViewController.formSheetSize
 		accountInspectorController.isModal = true
 		accountInspectorController.account = account
 		rootSplitViewController.present(accountInspectorNavController, animated: true)
@@ -1540,30 +1639,26 @@ struct SidebarItemNode: Hashable, Sendable {
 		// The sheet appears over the current screen, so the feed and article selection stay as they are.
 		// <https://github.com/Ranchero-Software/NetNewsWire/issues/4352>
 
-		let addNavViewController = UIStoryboard.add.instantiateViewController(withIdentifier: "AddFeedViewControllerNav") as! UINavigationController
-
-		let addViewController = addNavViewController.topViewController as! AddFeedViewController
-		addViewController.initialFeed = initialFeed
-		addViewController.initialFeedName = initialFeedName
-
-		addNavViewController.modalPresentationStyle = .formSheet
-		addNavViewController.preferredContentSize = AddFeedViewController.preferredContentSizeForFormSheetDisplay
+		let addFeedView = AddFeedView(initialFeed: initialFeed, initialFeedName: initialFeedName)
+		let hostingController = UIHostingController(rootView: addFeedView)
+		hostingController.modalPresentationStyle = .formSheet
+		hostingController.preferredContentSize = UIViewController.formSheetSize
 
 		// Presenting over an active nav-bar-hosted search bar crashes inside UIKit.
 		guard let mainTimelineViewController else {
-			rootSplitViewController.present(addNavViewController, animated: true)
+			rootSplitViewController.present(hostingController, animated: true)
 			return
 		}
 		mainTimelineViewController.hideSearch {
-			self.rootSplitViewController.present(addNavViewController, animated: true)
+			self.rootSplitViewController.present(hostingController, animated: true)
 		}
 	}
 
 	func showAddFolder() {
-		let addNavViewController = UIStoryboard.add.instantiateViewController(withIdentifier: "AddFolderViewControllerNav") as! UINavigationController
-		addNavViewController.modalPresentationStyle = .formSheet
-		addNavViewController.preferredContentSize = AddFolderViewController.preferredContentSizeForFormSheetDisplay
-		mainFeedCollectionViewController.present(addNavViewController, animated: true)
+		let hostingController = UIHostingController(rootView: AddFolderView())
+		hostingController.modalPresentationStyle = .formSheet
+		hostingController.preferredContentSize = UIViewController.formSheetSize
+		mainFeedCollectionViewController.present(hostingController, animated: true)
 	}
 
 	func showFullScreenImage(image: UIImage, imageTitle: String?, transition: ImageTransition) {
@@ -1624,11 +1719,6 @@ struct SidebarItemNode: Hashable, Sendable {
 	}
 
 	func navigateToFeeds() {
-		if !isRootSplitCollapsed {
-			// In three-pane mode, focusing the sidebar deselects the article.
-			// In collapsed mode the pop below drives cleanup via navigationController(_:didShow:).
-			selectArticle(nil)
-		}
 		revealColumn(.primary) { [weak self] in
 			self?.mainFeedCollectionViewController?.focus()
 		}
@@ -1727,15 +1817,17 @@ extension SceneCoordinator: UISplitViewControllerDelegate {
 	}
 
 	func splitViewController(_ svc: UISplitViewController, willChangeTo displayMode: UISplitViewController.DisplayMode) {
-		AppDefaults.shared.splitViewPreferredDisplayMode = displayMode.rawValue
+		AppDefaults.splitViewPreferredDisplayMode = displayMode.rawValue
 		mainTimelineViewController?.updateToolbarProgressView(for: displayMode)
 	}
 
 	func splitViewControllerDidCollapse(_ svc: UISplitViewController) {
+		mainFeedCollectionViewController?.splitViewStateDidChange()
 		mainTimelineViewController?.splitViewStateDidChange()
 	}
 
 	func splitViewControllerDidExpand(_ svc: UISplitViewController) {
+		mainFeedCollectionViewController?.splitViewStateDidChange()
 		mainTimelineViewController?.splitViewStateDidChange()
 	}
 
@@ -1762,10 +1854,10 @@ extension SceneCoordinator: UINavigationControllerDelegate {
 		}
 
 		// If we are using a phone and navigate away from the detail, clear up the article resources (including activity).
-		// Don't clear it if we have pushed an ArticleViewController, but don't yet see it on the navigation stack.
+		// Don’t clear it if we have pushed an ArticleViewController, but don’t yet see it on the navigation stack.
 		// This happens when we are going to the next unread and we need to grab another timeline to continue.  The
-		// ArticleViewController will be pushed, but we will briefly show the Timeline.  Don't clear things out when that happens.
-		// Also skip during state restoration so we don't clear the restored article.
+		// ArticleViewController will be pushed, but we will briefly show the Timeline.  Don’t clear things out when that happens.
+		// Also skip during state restoration so we don’t clear the restored article.
 		if viewController === mainTimelineViewController && rootSplitViewController.isCollapsed && !isArticleViewControllerPending && !isRestoringState {
 			currentArticle = nil
 			mainTimelineViewController?.updateArticleSelection(animations: [.scroll, .select, .navigation])
@@ -1786,7 +1878,7 @@ extension SceneCoordinator: UINavigationControllerDelegate {
 private extension SceneCoordinator {
 
 	// Reveal the destination column, then focus it. Works across collapsed (iPhone),
-	// two-pane, and three-pane layouts, so arrow-key navigation isn't limited to the
+	// two-pane, and three-pane layouts, so arrow-key navigation isn’t limited to the
 	// case where all columns are already visible.
 	// <https://github.com/Ranchero-Software/NetNewsWire/issues/3138>
 	func revealColumn(_ column: UISplitViewController.Column, thenFocus focus: @escaping @MainActor () -> Void) {
@@ -1827,7 +1919,7 @@ private extension SceneCoordinator {
 			}
 		} else if navController.viewControllers.contains(targetViewController) {
 			// Backward navigation. The pop fires navigationController(_:didShow:), which performs
-			// the existing collapsed-mode cleanup. Don't duplicate that here.
+			// the existing collapsed-mode cleanup. Don’t duplicate that here.
 			navController.popToViewController(targetViewController, animated: true)
 			focusWhenTransitionCompletes(in: navController, thenFocus: focus)
 		} else {
@@ -1851,9 +1943,9 @@ private extension SceneCoordinator {
 		}
 	}
 
-	func markArticlesWithUndo(_ articles: [Article], statusKey: ArticleStatus.Key, flag: Bool, completion: (() -> Void)? = nil) {
+	func markArticlesWithUndo(_ articles: [Article], statusKey: ArticleStatus.Key, flag: Bool, completion: (() -> Void)? = nil, didMark: ((Bool) -> Void)? = nil) {
 		guard let undoManager = undoManager,
-			  let markReadCommand = MarkStatusCommand(initialArticles: articles, statusKey: statusKey, flag: flag, undoManager: undoManager, completion: completion) else {
+			  let markReadCommand = MarkStatusCommand(initialArticles: articles, statusKey: statusKey, flag: flag, undoManager: undoManager, completion: completion, didMark: didMark) else {
 			completion?()
 			return
 		}
@@ -1867,7 +1959,9 @@ private extension SceneCoordinator {
 				count += 1
 			}
 		}
-		timelineUnreadCount = count
+		if count != timelineUnreadCount {
+			timelineUnreadCount = count
+		}
 	}
 
 	func rebuildArticleDictionaries() {
@@ -2055,16 +2149,20 @@ private extension SceneCoordinator {
 	func updateShowNamesAndIcons() {
 
 		if timelineFeed is Feed {
-			showFeedNames = {
-				for article in articles {
-					if !article.byline().isEmpty {
-						return .byline
-					}
-				}
-				return .none
-			}()
+			showFeedNames = .byline
 		} else {
 			showFeedNames = .feed
+		}
+
+		switch AppDefaults.timelineFeedIconsDisplay {
+		case .always:
+			self.showIcons = true
+			return
+		case .never:
+			self.showIcons = false
+			return
+		case .automatic:
+			break
 		}
 
 		if showFeedNames == .feed {
@@ -2375,25 +2473,25 @@ private extension SceneCoordinator {
 		replaceArticles(with: sortedArticles, animated: animated)
 	}
 
+	// Always tells the timeline, even when the articles look unchanged — a matching model
+	// doesn’t mean the displayed rows match.
 	func replaceArticles(with sortedArticles: ArticleArray, animated: Bool) {
-		if articles != sortedArticles {
-			articles = sortedArticles
+		articles = sortedArticles
 
-			// Update currentArticle to the new instance if it's still in the timeline.
-			// If the article is no longer in the timeline, keep showing it anyway -
-			// don't blank the user's screen just because the article filtered out.
-			// Skip during state restoration so the restored article stays open.
-			if !isRestoringState, let currentArticle {
-				if let newArticle = sortedArticles.first(where: { $0.articleID == currentArticle.articleID && $0.accountID == currentArticle.accountID }) {
-					self.currentArticle = newArticle
-				}
-			}
-
-			updateShowNamesAndIcons()
-			IconImageCache.shared.prefetchImagesForArticles(articles)
-			updateUnreadCount()
-			mainTimelineViewController?.reloadArticles(animated: animated)
+		// Update currentArticle to the new instance if it’s still in the timeline.
+		// If the article is no longer in the timeline, keep showing it anyway -
+		// don’t blank the user’s screen just because the article filtered out.
+		// Skip during state restoration so the restored article stays open.
+		if !isRestoringState, let newArticle = sortedArticles.first(where: isCurrentArticle), newArticle !== currentArticle {
+			currentArticle = newArticle
 		}
+
+		updateShowNamesAndIcons()
+		if showIcons {
+			IconImageCache.shared.prefetchImagesForArticles(articles)
+		}
+		updateUnreadCount()
+		mainTimelineViewController?.reloadArticles(animated: animated)
 	}
 
 	func queueFetchAndMergeArticles() {
@@ -2446,6 +2544,9 @@ private extension SceneCoordinator {
 		cancelPendingAsyncFetches()
 		if emptyFirst {
 			emptyTheTimeline()
+		} else if let article = currentArticle, let account = article.account {
+			// Keeping the timeline in place keeps the open article, even when the read filter excludes it.
+			exceptionArticleFetcher = SingleArticleFetcher(account: account, articleID: article.articleID)
 		}
 		guard let timelineFeed = timelineFeed else {
 			completion()
@@ -2473,7 +2574,7 @@ private extension SceneCoordinator {
 		cancelPendingAsyncFetches()
 
 		let fetchers = representedObjects.compactMap { $0 as? ArticleFetcher }
-		let fetchOperation = FetchRequestOperation(id: fetchSerialNumber, hidingReadArticlesState: hidingReadArticlesState, fetchers: fetchers) { [weak self] (articles, operation) in
+		let fetchOperation = FetchRequestOperation(id: fetchSerialNumber, hidingReadArticlesState: hidingReadArticlesState, fetchers: fetchers, findsThumbnailURLs: AppDefaults.timelineThumbnailsDisplay.thumbnailMode != nil) { [weak self] (articles, operation) in
 			precondition(Thread.isMainThread)
 			guard !operation.isCanceled, let strongSelf = self, operation.id == strongSelf.fetchSerialNumber else {
 				return

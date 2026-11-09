@@ -37,7 +37,7 @@ let appName = "NetNewsWire"
 	}
 
 	private var refreshTimer: AccountRefreshTimer?
-	private var lastRefreshInterval = AppDefaults.shared.refreshInterval
+	private var lastRefreshInterval = AppDefaults.refreshInterval
 
 	private var shuttingDown = false {
 		didSet {
@@ -52,9 +52,9 @@ let appName = "NetNewsWire"
 	private var isShutDownSyncDone = false
 
 	@IBOutlet var debugMenuItem: NSMenuItem!
-	@IBOutlet var sortByOldestArticleOnTopMenuItem: NSMenuItem!
-	@IBOutlet var sortByNewestArticleOnTopMenuItem: NSMenuItem!
-	@IBOutlet var groupArticlesByFeedMenuItem: NSMenuItem!
+	@IBOutlet var useColumnLayoutMenuItem: NSMenuItem?
+	@IBOutlet var showStatusBarMenuItem: NSMenuItem?
+	@IBOutlet var showStatusBarThemeMenuMenuItem: NSMenuItem?
 	@IBOutlet var checkForUpdatesMenuItem: NSMenuItem!
 
 	var unreadCount = 0 {
@@ -83,7 +83,7 @@ let appName = "NetNewsWire"
 	}
 
 	private var mainWindowControllers = [MainWindowController]()
-	private lazy var preferencesWindowController = windowControllerWithName("Preferences")
+	private lazy var preferencesWindowController = PreferencesWindowController()
 	private var aboutWindowController: AboutWindowController?
 	private var addFeedController: AddFeedController?
 	private var addFolderWindowController: AddFolderWindowController?
@@ -120,6 +120,8 @@ let appName = "NetNewsWire"
 		AccountManager.shared.start()
 
 		NotificationCenter.default.addObserver(self, selector: #selector(unreadCountDidChange(_:)), name: .UnreadCountDidChange, object: AccountManager.shared)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleUnreadCountDisplaySettingDidChange(_:)), name: .unreadCountDisplaySettingDidChange, object: nil)
+		NotificationCenter.default.addObserver(self, selector: #selector(handleUserInterfaceColorPaletteDidUpdate(_:)), name: .userInterfaceColorPaletteDidUpdate, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(inspectableObjectsDidChange(_:)), name: .InspectableObjectsDidChange, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(importDownloadedTheme(_:)), name: .didEndDownloadingTheme, object: nil)
 		NotificationCenter.default.addObserver(self, selector: #selector(themeImportError(_:)), name: .didFailToImportThemeWithError, object: nil)
@@ -143,23 +145,11 @@ let appName = "NetNewsWire"
 
 	func applicationWillFinishLaunching(_ notification: Notification) {
 		FaviconGenerator.templateImage = Assets.Images.faviconTemplate
+		applyUserInterfaceColorPalette()
 
 		installAppleEventHandlers()
 
 		CacheCleaner.purgeIfNecessary()
-
-		// Try to establish a cache in the Caches folder, but if it fails for some reason fall back to a temporary dir
-		let cacheFolder: String
-		if let userCacheFolder = try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: false).path {
-			cacheFolder = userCacheFolder
-		} else {
-			let bundleIdentifier = (Bundle.main.infoDictionary!["CFBundleIdentifier"]! as! String)
-			cacheFolder = (NSTemporaryDirectory() as NSString).appendingPathComponent(bundleIdentifier)
-		}
-
-		let imagesFolder = (cacheFolder as NSString).appendingPathComponent("Images")
-		let imagesFolderURL = URL(fileURLWithPath: imagesFolder)
-		try! FileManager.default.createDirectory(at: imagesFolderURL, withIntermediateDirectories: true, attributes: nil)
 	}
 
 	func applicationDidFinishLaunching(_ note: Notification) {
@@ -168,6 +158,9 @@ let appName = "NetNewsWire"
 		Task {
 			await WebViewConfiguration.compileContentBlockingRules()
 		}
+
+		// Load now, while the app bundle is readable. A translocated app that gets moved can’t read it later.
+		_ = MainWindowKeyboardHandler.shared
 
 		// Ensure the Sparkle feed URL is one of the two supported URLs.
 		// Default to the release builds URL from Info.plist.
@@ -190,8 +183,8 @@ let appName = "NetNewsWire"
 			Self.logger.error("Failed to start software updater with error: \(error.localizedDescription)")
 		}
 
-		AppDefaults.shared.registerDefaults()
-		let isFirstRun = AppDefaults.shared.isFirstRun
+		AppDefaults.registerDefaults()
+		let isFirstRun = AppDefaults.isFirstRun
 		if isFirstRun {
 			Self.logger.debug("Is first run.")
 		}
@@ -201,8 +194,8 @@ let appName = "NetNewsWire"
 			DefaultFeedsImporter.importDefaultFeeds(account: localAccount)
 		}
 
-		updateSortMenuItems()
-		updateGroupByFeedMenuItem()
+		updateColumnLayoutMenuItem()
+		updateStatusBarMenuItems()
 		addTLDRMenuItem()
 
 		if mainWindowController == nil {
@@ -214,7 +207,6 @@ let appName = "NetNewsWire"
 			mainWindowController?.window?.center()
 		}
 
-		NotificationCenter.default.addObserver(self, selector: #selector(feedSettingDidChange(_:)), name: .feedSettingDidChange, object: nil)
 		NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
 			MainActor.assumeIsolated {
 				self.userDefaultsDidChange()
@@ -258,15 +250,11 @@ let appName = "NetNewsWire"
 		refreshTimer = AccountRefreshTimer()
 		ArticleStatusSyncTimer.shared.start()
 
-		UNUserNotificationCenter.current().requestAuthorization(options: [.badge]) { _, _ in }
+		// Silent CloudKit pushes don’t need notification permission.
+		NSApplication.shared.registerForRemoteNotifications()
 
-		UNUserNotificationCenter.current().getNotificationSettings { (settings) in
-			if settings.authorizationStatus == .authorized {
-				DispatchQueue.main.async {
-					NSApplication.shared.registerForRemoteNotifications()
-				}
-			}
-		}
+		// Badging the Dock icon needs this permission — it’s not just for alerts.
+		UNUserNotificationCenter.current().requestAuthorization(options: [.badge, .sound, .alert]) { _, _ in }
 
 		UNUserNotificationCenter.current().delegate = self
 		UserNotificationManager.shared.start()
@@ -275,7 +263,7 @@ let appName = "NetNewsWire"
 		refreshTimer!.update()
 		ArticleStatusSyncTimer.shared.update()
 		#else
-		if AppDefaults.shared.suppressSyncOnLaunch {
+		if AppDefaults.suppressSyncOnLaunch {
 			refreshTimer!.update()
 			ArticleStatusSyncTimer.shared.update()
 		} else {
@@ -286,7 +274,7 @@ let appName = "NetNewsWire"
 		}
 		#endif
 
-		if !AppDefaults.shared.showDebugMenu {
+		if !AppDefaults.showDebugMenu {
 			debugMenuItem.menu?.removeItem(debugMenuItem)
 		}
 
@@ -377,15 +365,12 @@ let appName = "NetNewsWire"
 		unreadCount = AccountManager.shared.unreadCount
 	}
 
-	@objc func feedSettingDidChange(_ note: Notification) {
-		MainActor.assumeIsolated {
-			guard let feed = note.object as? Feed, let key = note.userInfo?[Feed.SettingUserInfoKey] as? Feed.SettingKey else {
-				return
-			}
-			if key == .homePageURL || key == .faviconURL {
-				_ = FaviconDownloader.shared.favicon(for: feed)
-			}
-		}
+	@objc func handleUnreadCountDisplaySettingDidChange(_ notification: Notification) {
+		updateDockBadge()
+	}
+
+	@objc func handleUserInterfaceColorPaletteDidUpdate(_ notification: Notification) {
+		applyUserInterfaceColorPalette()
 	}
 
 	@objc func inspectableObjectsDidChange(_ note: Notification) {
@@ -398,12 +383,12 @@ let appName = "NetNewsWire"
 	}
 
 	func userDefaultsDidChange() {
-		updateSortMenuItems()
-		updateGroupByFeedMenuItem()
+		updateColumnLayoutMenuItem()
+		updateStatusBarMenuItems()
 
-		if lastRefreshInterval != AppDefaults.shared.refreshInterval {
+		if lastRefreshInterval != AppDefaults.refreshInterval {
 			refreshTimer?.update()
-			lastRefreshInterval = AppDefaults.shared.refreshInterval
+			lastRefreshInterval = AppDefaults.refreshInterval
 		}
 
 		updateDockBadge()
@@ -437,18 +422,13 @@ let appName = "NetNewsWire"
 	// MARK: Main Window
 
 	func createMainWindowController() -> MainWindowController {
-		let controller: MainWindowController = windowControllerWithName("UnifiedWindow") as! MainWindowController
+		let controller = MainWindowController()
 
 		if !(mainWindowController?.isOpen ?? false) {
 			mainWindowControllers.removeAll()
 		}
 		mainWindowControllers.append(controller)
 		return controller
-	}
-
-	func windowControllerWithName(_ storyboardName: String) -> NSWindowController {
-		let storyboard = NSStoryboard(name: NSStoryboard.Name(storyboardName), bundle: nil)
-		return storyboard.instantiateInitialController()! as! NSWindowController
 	}
 
 	@discardableResult
@@ -488,7 +468,7 @@ let appName = "NetNewsWire"
 		let isDisplayingSheet = mainWindowController?.isDisplayingSheet ?? false
 
 		if item.action == #selector(refreshAll(_:)) {
-			return !AccountManager.shared.refreshInProgress && !AccountManager.shared.activeAccounts.isEmpty
+			return AccountManager.shared.canRefresh
 		}
 
 		if item.action == #selector(importOPMLFromFile(_:)) {
@@ -499,10 +479,6 @@ let appName = "NetNewsWire"
 			return !isDisplayingSheet && !AccountManager.shared.anyAccountHasNetNewsWireNewsSubscription() && !AccountManager.shared.activeAccounts.isEmpty
 		}
 
-		if item.action == #selector(sortByNewestArticleOnTop(_:)) || item.action == #selector(sortByOldestArticleOnTop(_:)) {
-			return mainWindowController?.isOpen ?? false
-		}
-
 		if item.action == #selector(showAddFeedWindow(_:)) || item.action == #selector(showAddFolderWindow(_:)) {
 			return !isDisplayingSheet && !AccountManager.shared.activeAccounts.isEmpty
 		}
@@ -511,8 +487,16 @@ let appName = "NetNewsWire"
 			return AccountManager.shared.hasiCloudAccount
 		}
 
+		if item.action == #selector(toggleStatusBarThemeMenu(_:)) {
+			return AppDefaults.showStatusBar
+		}
+
 		if item.action == #selector(toggleWebInspectorEnabled(_:)) {
-			(item as! NSMenuItem).state = AppDefaults.shared.webInspectorEnabled ? .on : .off
+			(item as! NSMenuItem).state = AppDefaults.webInspectorEnabled ? .on : .off
+		}
+
+		if let isShown = SidebarViewController.smartFeedIsShown(forGoToAction: item.action) {
+			return isShown
 		}
 
 		return true
@@ -560,11 +544,20 @@ let appName = "NetNewsWire"
 		showAddFeedSheetOnWindow(windowController.window!, urlString: urlString, name: name, account: account, folder: folder)
 	}
 
+	private func addFeedContainerFromSidebarSelection() -> Container? {
+		guard let container = mainWindowController?.selectedContainerInSidebar() else {
+			return nil
+		}
+		guard let account = container as? Account else {
+			return container
+		}
+		return AddFeedDefaultContainer.substituteContainerIfNeeded(account: account)
+	}
+
 	// MARK: - Dock Badge
 	@objc func updateDockBadge() {
 		Task { @MainActor in
-			let label = unreadCount > 0 ? "\(unreadCount)" : ""
-			NSApplication.shared.dockTile.badgeLabel = label
+			NSApplication.shared.dockTile.badgeLabel = AppDefaults.unreadCountDisplay.text(for: unreadCount) ?? ""
 		}
 	}
 
@@ -626,7 +619,8 @@ let appName = "NetNewsWire"
 	}
 
 	@IBAction func showAddFeedWindow(_ sender: Any?) {
-		addFeed(nil)
+		let container = addFeedContainerFromSidebarSelection()
+		addFeed(nil, account: container?.account, folder: container as? Folder)
 	}
 
 	@IBAction func showAddFolderWindow(_ sender: Any?) {
@@ -655,7 +649,7 @@ let appName = "NetNewsWire"
 
 	@IBAction func toggleInspectorWindow(_ sender: Any?) {
 		if inspectorWindowController == nil {
-			inspectorWindowController = (windowControllerWithName("Inspector") as! InspectorWindowController)
+			inspectorWindowController = InspectorWindowController()
 		}
 
 		if inspectorWindowController!.isOpen {
@@ -761,16 +755,16 @@ let appName = "NetNewsWire"
 		aboutWindowController?.window?.makeKeyAndOrderFront(nil)
 	}
 
-	@IBAction func sortByOldestArticleOnTop(_ sender: Any?) {
-		AppDefaults.shared.timelineSortDirection = .orderedAscending
+	@IBAction func toggleColumnLayout(_ sender: Any?) {
+		AppDefaults.useColumnLayout.toggle()
 	}
 
-	@IBAction func sortByNewestArticleOnTop(_ sender: Any?) {
-		AppDefaults.shared.timelineSortDirection = .orderedDescending
+	@IBAction func toggleStatusBar(_ sender: Any?) {
+		AppDefaults.showStatusBar.toggle()
 	}
 
-	@IBAction func groupByFeedToggled(_ sender: NSMenuItem) {
-		AppDefaults.shared.timelineGroupByFeed.toggle()
+	@IBAction func toggleStatusBarThemeMenu(_ sender: Any?) {
+		AppDefaults.showStatusBarThemeMenu.toggle()
 	}
 
 	@IBAction func checkForUpdates(_ sender: Any?) {
@@ -819,13 +813,13 @@ extension AppDelegate {
 	}
 
 	@IBAction func toggleWebInspectorEnabled(_ sender: Any?) {
-		let newValue = !AppDefaults.shared.webInspectorEnabled
-		AppDefaults.shared.webInspectorEnabled = newValue
+		let newValue = !AppDefaults.webInspectorEnabled
+		AppDefaults.webInspectorEnabled = newValue
 
 			// An attached inspector can display incorrectly on certain setups (like mine); default to displaying in a separate window,
 			// and reset the default to a separate window when the preference is toggled off and on again in case the inspector is
 			// accidentally reattached.
-		AppDefaults.shared.webInspectorStartsAttached = false
+		AppDefaults.webInspectorStartsAttached = false
 			NotificationCenter.default.post(name: .WebInspectorEnabledDidChange, object: newValue)
 	}
 
@@ -888,15 +882,21 @@ extension AppDelegate {
 		dinosaurWindowController?.saveState()
 	}
 
-	@MainActor func updateSortMenuItems() {
-		let sortByNewestOnTop = AppDefaults.shared.timelineSortDirection == .orderedDescending
-		sortByNewestArticleOnTopMenuItem.state = sortByNewestOnTop ? .on : .off
-		sortByOldestArticleOnTopMenuItem.state = sortByNewestOnTop ? .off : .on
+	@MainActor func updateColumnLayoutMenuItem() {
+		useColumnLayoutMenuItem?.state = AppDefaults.useColumnLayout ? .on : .off
 	}
 
-	@MainActor func updateGroupByFeedMenuItem() {
-		let groupByFeedEnabled = AppDefaults.shared.timelineGroupByFeed
-		groupArticlesByFeedMenuItem.state = groupByFeedEnabled ? .on : .off
+	@MainActor func updateStatusBarMenuItems() {
+		if AppDefaults.showStatusBar {
+			showStatusBarMenuItem?.title = NSLocalizedString("Hide Status Bar", comment: "Command")
+		} else {
+			showStatusBarMenuItem?.title = NSLocalizedString("Show Status Bar", comment: "Command")
+		}
+		if AppDefaults.showStatusBarThemeMenu {
+			showStatusBarThemeMenuMenuItem?.title = NSLocalizedString("Hide Theme Menu in Status Bar", comment: "Command")
+		} else {
+			showStatusBarThemeMenuMenuItem?.title = NSLocalizedString("Show Theme Menu in Status Bar", comment: "Command")
+		}
 	}
 
 	func importTheme(url: URL) {
@@ -1068,6 +1068,17 @@ extension AppDelegate: NSWindowRestoration {
 // Handle Notification Actions
 
 private extension AppDelegate {
+
+	func applyUserInterfaceColorPalette() {
+		switch AppDefaults.userInterfaceColorPalette {
+		case .automatic:
+			NSApp.appearance = nil
+		case .light:
+			NSApp.appearance = NSAppearance(named: .aqua)
+		case .dark:
+			NSApp.appearance = NSAppearance(named: .darkAqua)
+		}
+	}
 
 	/// Adds “Summarize with TL;DR” (⌘⇧S) to the Article menu, right after Reader View.
 	///

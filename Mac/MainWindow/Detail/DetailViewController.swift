@@ -21,15 +21,25 @@ enum DetailState: Equatable {
 }
 
 @MainActor protocol DetailViewControllerDelegate: AnyObject {
+	func detailViewController(_ detailViewController: DetailViewController, mouseoverLinkDidChange link: String?)
 	func detailTLDRStateDidChange(_: DetailViewController)
 }
 
 final class DetailViewController: NSViewController, WKUIDelegate {
 
 	@IBOutlet var containerView: DetailContainerView!
-	@IBOutlet var statusBarView: DetailStatusBarView!
+	@IBOutlet var linkOverlayView: DetailLinkOverlayView!
 
 	weak var delegate: DetailViewControllerDelegate?
+
+	/// Whether the hovered link shows in the floating overlay. The delegate gets the hovered link either way.
+	var showsMouseoverLinkOverlay = true {
+		didSet {
+			if showsMouseoverLinkOverlay != oldValue {
+				updateMouseoverLinkOverlay()
+			}
+		}
+	}
 
 	private lazy var regularWebViewController = createWebViewController()
 	private var searchWebViewController: DetailWebViewController?
@@ -41,7 +51,7 @@ final class DetailViewController: NSViewController, WKUIDelegate {
 	/// TL;DR state of the article on screen. Drives the toolbar button and the Article menu item.
 	var tldrState: TLDRState {
 		// Toolbar validation can run before the view loads; report "nothing to summarize" until then.
-		currentWebViewController?.tldrState ?? TLDRState(status: .unavailable, length: AppDefaults.shared.tldrSummaryLength)
+		currentWebViewController?.tldrState ?? TLDRState(status: .unavailable, length: AppDefaults.tldrSummaryLength)
 	}
 
 	private var currentWebViewController: DetailWebViewController! {
@@ -50,10 +60,20 @@ final class DetailViewController: NSViewController, WKUIDelegate {
 			if containerView.contentView === webview {
 				return
 			}
-			statusBarView.mouseoverLink = nil
+			mouseoverLink = nil
 			containerView.contentView = webview
 			// Regular and search have their own TL;DR state; the toolbar should follow the visible one.
 			delegate?.detailTLDRStateDidChange(self)
+		}
+	}
+
+	private var mouseoverLink: String? {
+		didSet {
+			guard mouseoverLink != oldValue else {
+				return
+			}
+			updateMouseoverLinkOverlay()
+			delegate?.detailViewController(self, mouseoverLinkDidChange: mouseoverLink)
 		}
 	}
 
@@ -75,15 +95,13 @@ final class DetailViewController: NSViewController, WKUIDelegate {
 		}
 	}
 
-	private var isArticleContentJavascriptEnabled = AppDefaults.shared.isArticleContentJavascriptEnabled
+	convenience init() {
+		self.init(nibName: "DetailView", bundle: nil)
+	}
 
 	override func viewDidLoad() {
 		currentWebViewController = regularWebViewController
-		NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-			Task { @MainActor in
-				self?.userDefaultsDidChange()
-			}
-		}
+		updateMouseoverLinkOverlay()
 	}
 
 	// MARK: - API
@@ -147,14 +165,14 @@ extension DetailViewController: DetailWebViewControllerDelegate {
 		guard !link.isEmpty, detailWebViewController === currentWebViewController else {
 			return
 		}
-		statusBarView.mouseoverLink = link
+		mouseoverLink = link
 	}
 
 	func mouseDidExit(_ detailWebViewController: DetailWebViewController) {
 		guard detailWebViewController === currentWebViewController else {
 			return
 		}
-		statusBarView.mouseoverLink = nil
+		mouseoverLink = nil
 	}
 
 	func tldrStateDidChange(_ detailWebViewController: DetailWebViewController) {
@@ -168,6 +186,13 @@ extension DetailViewController: DetailWebViewControllerDelegate {
 // MARK: - Private
 
 private extension DetailViewController {
+
+	func updateMouseoverLinkOverlay() {
+		guard isViewLoaded else {
+			return
+		}
+		linkOverlayView.mouseoverLink = showsMouseoverLinkOverlay ? mouseoverLink : nil
+	}
 
 	func createWebViewController() -> DetailWebViewController {
 		let controller = DetailWebViewController()
@@ -185,28 +210,6 @@ private extension DetailViewController {
 				searchWebViewController = createWebViewController()
 			}
 			return searchWebViewController!
-		}
-	}
-
-	func userDefaultsDidChange() {
-		if AppDefaults.shared.isArticleContentJavascriptEnabled != isArticleContentJavascriptEnabled {
-			isArticleContentJavascriptEnabled = AppDefaults.shared.isArticleContentJavascriptEnabled
-			createNewWebViewsAndRestoreState()
-		}
-	}
-
-	func createNewWebViewsAndRestoreState() {
-
-		regularWebViewController = createWebViewController()
-		currentWebViewController = regularWebViewController
-		regularWebViewController.state = detailStateForRegular
-
-		searchWebViewController = nil
-
-		if currentSourceMode == .search {
-			searchWebViewController = createWebViewController()
-			currentWebViewController = searchWebViewController
-			searchWebViewController!.state = detailStateForSearch
 		}
 	}
 }
