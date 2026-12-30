@@ -50,6 +50,19 @@ import RSParser
 		}
 	}
 
+	@Test func movingAFeedKeepsTheSameFeedObject() throws {
+		try withMirror { account in
+			account.mirrorOPMLItems(try opmlItems(Self.feedB))
+			let feed = try #require(account.topLevelFeeds.first)
+
+			account.mirrorOPMLItems(try opmlItems(folder("News", Self.feedB)))
+			#expect(account.existingFolder(with: "News")?.topLevelFeeds.first === feed)
+
+			account.mirrorOPMLItems(try opmlItems(folder("Renamed", Self.feedB)))
+			#expect(account.existingFolder(with: "Renamed")?.topLevelFeeds.first === feed)
+		}
+	}
+
 	@Test func repeatingKeepsTheSameFeedObjects() throws {
 		try withMirror { account in
 			let subscriptions = Self.feedA + folder("News", Self.feedA + Self.feedB)
