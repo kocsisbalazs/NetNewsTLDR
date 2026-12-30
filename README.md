@@ -92,4 +92,7 @@ functionality disabled.  This is because we have API keys that can't be stored i
 repository or shared between developers.  Certain account types, like iCloud and Feedly, aren't
 enabled and the Reader View isn't enabled because of this.
 
+On the Mac you can still [follow the iCloud subscriptions](Technotes/FollowingNetNewsWireSubscriptions.md)
+of the official NetNewsWire app.
+
 If you have any problems, we will help you out in the forum ([see above](README.md#Community)).

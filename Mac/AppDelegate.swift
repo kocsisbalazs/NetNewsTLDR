@@ -475,6 +475,10 @@ let appName = "NetNewsWire"
 			return AccountManager.shared.activeAccounts.contains(where: { !$0.behaviors.contains(where: { $0 == .disallowOPMLImports }) })
 		}
 
+		if item.action == #selector(followNetNewsWire(_:)) {
+			return !AccountManager.shared.isFollowingNetNewsWire
+		}
+
 		if item.action == #selector(addAppNews(_:)) {
 			return !isDisplayingSheet && !AccountManager.shared.anyAccountHasNetNewsWireNewsSubscription() && !AccountManager.shared.activeAccounts.isEmpty
 		}
@@ -668,6 +672,26 @@ let appName = "NetNewsWire"
 
 		importOPMLController = ImportOPMLWindowController()
 		importOPMLController?.runSheetOnWindow(windowController.window!)
+	}
+
+	/// Explain following, then add an account that follows the official NetNewsWire app’s iCloud subscriptions.
+	@IBAction func followNetNewsWire(_ sender: Any?) {
+		let alert = NSAlert()
+		alert.messageText = NSLocalizedString("Follow NetNewsWire’s iCloud subscriptions?", comment: "Follow NetNewsWire")
+		alert.informativeText = NSLocalizedString("This adds an account that copies the iCloud subscriptions of the NetNewsWire app on this Mac, and updates them on every refresh. Feeds you add to that account yourself will be removed. To stop following, delete the account.", comment: "Follow NetNewsWire")
+		alert.addButton(withTitle: NSLocalizedString("Follow", comment: "Follow NetNewsWire"))
+		alert.addButton(withTitle: NSLocalizedString("Cancel", comment: "Cancel button"))
+		guard alert.runModal() == .alertFirstButtonReturn else {
+			return
+		}
+
+		Task {
+			do {
+				try await AccountManager.shared.followNetNewsWire()
+			} catch {
+				NSApplication.shared.presentError(error)
+			}
+		}
 	}
 
 	@IBAction func importNNW3FromFile(_ sender: Any?) {
