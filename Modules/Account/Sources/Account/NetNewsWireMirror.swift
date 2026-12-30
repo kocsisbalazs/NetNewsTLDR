@@ -12,6 +12,71 @@ import Foundation
 import RSCore
 import RSParser
 
+// MARK: - Following
+
+extension AccountManager {
+
+	private static let netNewsWireMirrorAccountIDKey = "netNewsWireMirrorAccountID"
+
+	/// True if an account follows the official app’s iCloud subscriptions. Deleting that account stops it.
+	public var isFollowingNetNewsWire: Bool {
+		netNewsWireMirrorAccount != nil
+	}
+
+	private var netNewsWireMirrorAccount: Account? {
+		guard let accountID = UserDefaults.standard.string(forKey: Self.netNewsWireMirrorAccountIDKey) else {
+			return nil
+		}
+		return existingAccount(accountID: accountID)
+	}
+
+	/// Add an account that follows the official app’s iCloud subscriptions, and refresh it.
+	///
+	/// Throws, without adding an account, if the subscriptions can’t be read.
+	public func followNetNewsWire() async throws {
+		let items = try await NetNewsWireSubscriptions.read()
+		guard !isFollowingNetNewsWire else {
+			return
+		}
+
+		let account = createAccount(type: .onMyMac)
+		account.name = NSLocalizedString("NetNewsWire iCloud", comment: "Name of the account that follows NetNewsWire’s iCloud subscriptions")
+		UserDefaults.standard.set(account.accountID, forKey: Self.netNewsWireMirrorAccountIDKey)
+		account.mirrorOPMLItems(items)
+		try await account.refreshAll()
+	}
+
+	/// Bring the following account, if there is one, up to date with the official app’s subscriptions.
+	func updateNetNewsWireMirror() async {
+		guard let account = netNewsWireMirrorAccount, account.isActive else {
+			return
+		}
+		do {
+			account.mirrorOPMLItems(try await NetNewsWireSubscriptions.read())
+		} catch {
+			account.postSyncError(error, operation: "Following NetNewsWire iCloud")
+		}
+	}
+}
+
+/// The OPML file where the official NetNewsWire app keeps its iCloud account’s subscriptions.
+private enum NetNewsWireSubscriptions {
+
+	private static let filePath = "Library/Containers/com.ranchero.NetNewsWire-Evergreen/Data/Library/Application Support/NetNewsWire/Accounts/2_iCloud/Subscriptions.opml"
+
+	/// The feeds and folders in the file.
+	@MainActor static func read() async throws -> [OPMLItem] {
+		let fileURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(filePath)
+		let parserData = ParserData(url: fileURL.absoluteString, data: try await contents(of: fileURL))
+		return try OPMLParser.parseOPML(with: parserData).children ?? []
+	}
+
+	/// Read off the main thread: macOS blocks the read while it asks the user for permission.
+	@concurrent private static func contents(of fileURL: URL) async throws -> Data {
+		try Data(contentsOf: fileURL)
+	}
+}
+
 // MARK: - Mirroring
 
 extension Account {
