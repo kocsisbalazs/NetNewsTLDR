@@ -332,6 +332,10 @@ import ActivityLog
 			CombinedRefreshProgress.shared.stop()
 		}
 
+		#if os(macOS)
+		await updateNetNewsWireMirror()
+		#endif
+
 		await withTaskGroup(of: Void.self, isolation: MainActor.shared) { group in
 			for account in activeAccounts {
 				group.addTask {

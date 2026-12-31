@@ -1,0 +1,115 @@
+# Builds the TL;DR Mac app as a disk image.
+#
+# Pushing a tag such as tldr-7.3b6.1 creates a draft release with the disk image attached.
+# Write the notes and publish it by hand. Pull requests that change this file only build.
+#
+# The app is ad-hoc signed: it needs no certificate, but isn’t notarized.
+name: Mac Release
+
+on:
+  push:
+    tags:
+      - "tldr-*"
+  pull_request:
+    paths:
+      - .github/workflows/release-mac.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Disk Image
+    runs-on: macos-26
+    env:
+      APP: build/Build/Products/Release/NetNewsWire.app
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Generate Secrets Sources
+        run: PROJECT_DIR="$GITHUB_WORKSPACE" ./buildscripts/updateSecrets.sh
+
+      - name: Select Xcode 26.6
+        run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+
+      # Hardened runtime is off because it refuses to load ad-hoc signed frameworks.
+      - name: Build App
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project NetNewsWire.xcodeproj \
+            -scheme NetNewsWire \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -derivedDataPath build \
+            ORGANIZATION_IDENTIFIER=com.balazskocsis \
+            DEVELOPER_ENTITLEMENTS=-dev \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY=- \
+            DEVELOPMENT_TEAM= \
+            ENABLE_HARDENED_RUNTIME=NO \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+            build | xcbeautify --renderer github-actions
+
+      # A build phase turns hardened runtime back on for the Share extension. Sign it, then the app around it, without it.
+      - name: Re-sign Share Extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bundle in "$APP/Contents/PlugIns/NetNewsWire Share Extension.appex" "$APP"; do
+            codesign --force --sign - --preserve-metadata=identifier,entitlements "$bundle"
+          done
+
+      - name: Verify App
+        shell: bash
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign --display --entitlements - "$APP"
+          lipo -archs "$APP/Contents/MacOS/NetNewsWire"
+          "$APP/Contents/MacOS/NetNewsWire" &
+          app_process=$!
+          sleep 20
+          kill "$app_process" # Fails if the app has already quit or crashed.
+
+      - name: Create Disk Image
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir disk-image
+          ditto "$APP" disk-image/NetNewsWire.app
+          ln -s /Applications disk-image/Applications
+          hdiutil create -volname "NetNewsWire TLDR" -srcfolder disk-image -format UDZO NetNewsWire-TLDR.dmg
+
+      - name: Upload Disk Image
+        uses: actions/upload-artifact@v4
+        with:
+          name: disk-image
+          path: NetNewsWire-TLDR.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  draft-release:
+    name: Draft Release
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Disk Image
+        uses: actions/download-artifact@v5
+        with:
+          name: disk-image
+
+      - name: Create Draft Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          disk_image="NetNewsWire-TLDR-${TAG#tldr-}.dmg"
+          mv NetNewsWire-TLDR.dmg "$disk_image"
+          gh release create "$TAG" "$disk_image" --verify-tag --draft --title "NetNewsWire TL;DR ${TAG#tldr-}"

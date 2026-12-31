@@ -111,6 +111,12 @@
                                     <action selector="importOPMLFromFile:" target="-1" id="eGY-fm-uvK"/>
                                 </connections>
                             </menuItem>
+                            <menuItem title="Follow NetNewsWire iCloud…" id="fNw-iC-7mR">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <connections>
+                                    <action selector="followNetNewsWire:" target="-1" id="fNw-aC-3tQ"/>
+                                </connections>
+                            </menuItem>
                             <menuItem title="Export Subscriptions…" keyEquivalent="e" id="Xy2-v8-Lj8">
                                 <modifierMask key="keyEquivalentModifierMask" option="YES" command="YES"/>
                                 <connections>
