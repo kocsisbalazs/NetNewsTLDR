@@ -52,6 +52,15 @@ jobs:
             ENABLE_HARDENED_RUNTIME=NO \
             build | xcbeautify --renderer github-actions
 
+      # A build phase turns hardened runtime back on for the Share extension. Sign it, then the app around it, without it.
+      - name: Re-sign Share Extension
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bundle in "$APP/Contents/PlugIns/NetNewsWire Share Extension.appex" "$APP"; do
+            codesign --force --sign - --preserve-metadata=identifier,entitlements "$bundle"
+          done
+
       - name: Verify App
         shell: bash
         run: |
